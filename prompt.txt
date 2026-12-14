@@ -1,0 +1,296 @@
+I replaced
+
+perception_queue = multiprocessing.Queue()
+p_proc = multiprocessing.Process(...)
+p_proc.start()
+
+With
+
+perception_queue = queue.Queue()
+
+p_thread = threading.Thread(
+    target=run_perception,
+    args=(perception_queue, actor_id),
+    daemon=True,
+)
+p_thread.start()
+
+I also modified perception_module as follow
+
+# perception_module.py (Modified)
+import cv2
+import torch
+import sys
+import time
+from ultralytics import YOLO
+from ultralytics.utils.plotting import Annotator, colors
+from pal.products.qcar import QCarCameras
+import os
+
+# --- NEW: Import for V2X ---
+
+
+KILL_THREAD = False
+IGNORED_CLASSES = {"cow","traffic_light"}
+
+# --- NEW: V2X Configuration ---
+# These are the lights spawned by environment_logic.py
+
+
+def run_perception(perception_queue, actor_id):
+    """
+    This function handles the perception pipeline AND V2X data gathering.
+    It sends results to a queue.
+    """
+    print(f"[Perception-{actor_id}] Starting thread...")
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    # Join it with the model folder and filename
+    MODEL_PATH = os.path.join(script_dir, "model", "best.pt")
+
+    try:
+        print(f"[Perception-{actor_id}] Loading model from {MODEL_PATH}")
+        print(f"[Perception-{actor_id}] Using device: {device}")
+        print(f"[Perception-{actor_id}] Model loaded")
+
+        print(f"[Perception-{actor_id}] QCarCameras opened.")
+        print(f"[Perception-{actor_id}] ✅ Connection successful!")
+        print("Is Cuda available?", torch.cuda.is_available())
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model = YOLO(MODEL_PATH).to(device)
+        print(f"[Perception-{actor_id}] ✅ Model loaded on '{device}'!")
+
+        # car.possess()
+        # print(f"[Perception-{actor_id}] ✅ Attached to QCar #{actor_id}.")
+        camera = QCarCameras(
+            frameWidth=820, frameHeight=410, frameRate=30, enableLeft=True
+        )
+
+        # --- NEW: V2X Setup ---
+
+        # --- END NEW ---
+
+        # Main Detection Loop
+        while not KILL_THREAD:
+            ok = camera.readAll()
+            print(f"[Perception-{actor_id}] Camera read: {ok}")
+            if ok:
+                image = camera.csiLeft.imageData[:, :]
+                results = model(image, device=device, conf=0.7, verbose=False)[0]
+
+                # --- NEW: Bundle perception AND v2x data ---
+                detections = []
+                for box in results.boxes:
+                    class_id = int(box.cls)
+                    class_name = model.names[class_id]
+
+                    if str(class_name).lower() in IGNORED_CLASSES:
+                        continue
+
+                    x_center, y_center, width, height = box.xywh[0]
+                    x_top_left = x_center.item() - (width.item() / 2)
+                    y_top_left = y_center.item() - (height.item() / 2)
+
+                    detection_data = {
+                        "class": class_name,
+                        "width": width.item(),
+                        "height": height.item(),
+                        "x": x_top_left,
+                        "y": y_top_left,
+                    }
+                    detections.append(detection_data)
+
+                # --- NEW: Get V2X Statuses ---
+
+                # --- NEW: Send bundled data dictionary ---
+                output_data = {"detections": detections}
+
+                if not perception_queue.full():
+                    perception_queue.put(output_data)
+                # --- END NEW ---
+
+                # Optional: still show the annotated image (excluding ignored classes)
+                annotated_image = image.copy()
+                annotator = Annotator(annotated_image, line_width=2, example=model.names)
+                for box in results.boxes:
+                    class_id = int(box.cls)
+                    class_name = str(model.names[class_id])
+
+                    if class_name.lower() in IGNORED_CLASSES:
+                        continue
+
+                    confidence = float(box.conf[0]) if box.conf is not None else 0.0
+                    label = f"{class_name} {confidence:.2f}"
+
+                    annotator.box_label(
+                        box.xyxy[0].tolist(),
+                        label,
+                        color=colors(class_id, True),
+                    )
+                annotated_image = annotator.result()
+                window_name = f"YOLO Detection - Car {actor_id}"
+                cv2.imshow(window_name, annotated_image)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+            else:
+                time.sleep(0.01)
+
+    except Exception as e:
+        print(f"[Perception-{actor_id}] An error occurred: {e}", file=sys.stderr)
+    finally:
+        print(f"[Perception-{actor_id}] Stopping thread.")
+        cv2.destroyAllWindows()
+
+on running I now got
+
+Connecting to QLabs...
+Connected to QLabs
+Pedestrian thread started.
+Starting Traffic Light Sequence
+QCar configured successfully.
+[Perception-0] Starting thread...
+[Perception-0] Loading model from C:\Users\user\Documents\ACC_2026_Virtual\model\best.pt
+[Perception-0] An error occurred: cannot access local variable 'device' where it is not associated with a value
+[Perception-0] Stopping thread.
+Camera Feed Thread Started
+
+--- NEW MISSION ---
+Waiting for coordinates input (Car Idling at Hub)...
+Enter Pickup coordinates as x,y (e.g., 0.125, 4.395)[Enter for default]:
+Enter Dropoff coordinates as x,y (e.g., -0.905, 0.800)[Enter for default]:
+Select speed 1, 1.25, or 1.5 [Enter for default 1]: 1.25
+Planning routes...
+Routes Planned:
+ Pickup Path: [10, 1, 13, 19, 17, 20, 22]
+ Dropoff Path: [20, 22, 9, 7]
+ Hub Path: [9, 7, 5, 3, 1, 8, 10]
+Status: Awaiting Mission Start (Magenta)
+Waiting for 2 seconds...
+Status: Moving to Pickup (Green) via [10, 1, 13, 19, 17, 20, 22]
+Path has 1346 waypoints. Closest to [0.125, 4.395] is waypoint 1033 at distance 0.017m
+Navigating path [10, 1, 13, 19, 17, 20, 22] -> Stop at waypoint 1033
+Starting at waypoint 65 (closest to current position)
+Reached target waypoint on path.
+Status: Passenger Pickup (Blue)
+Waiting for 5 seconds...
+Status: Moving to Drop-off (BLUE) via [20, 22, 9, 7]
+Path has 805 waypoints. Closest to [-0.905, 0.8] is waypoint 615 at distance 0.005m
+Navigating path [20, 22, 9, 7] -> Stop at waypoint 615
+Starting at waypoint 10 (closest to current position)
+
+
+
+claude
+on changing the perception_module.py to the provided code,
+
+
+
+I got
+
+
+
+Connecting to QLabs...
+
+Connected to QLabs
+
+Pedestrian thread started.
+
+Starting Traffic Light Sequence
+
+QCar configured successfully.
+
+[Perception-0] Starting thread...
+
+[Perception-0] Loading model from C:\Users\user\Documents\ACC_2026_Virtual\model\best.pt
+
+Is Cuda available? True
+
+[Perception-0] Using device: cuda
+
+[Perception-0] ✅ Model loaded on 'cuda'!
+
+[Perception-0] QCarCameras opened.
+
+[Perception-0] ✅ Connection successful!
+
+[Perception-0] Camera read: [False]
+
+Camera Feed Thread Started
+
+--- NEW MISSION ---
+
+Waiting for coordinates input (Car Idling at Hub)...
+
+Enter Pickup coordinates as x,y (e.g., 0.125, 4.395)[Enter for default]: [Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+[Perception-0] Camera read: [True]
+
+
+
+the '[Perception-0] Camera read: [True]' printed is a lot.
+
+
+
+I did not receive other promts
+
+
+
+Also, previously only the vehicle localization and combined lane detection window pops up but currently, the yolo object detection windows now pop up
+
+
+
+
+--- NEW MISSION ---
+Waiting for coordinates input (Car Idling at Hub)...
+Enter Pickup coordinates as x,y (e.g., 0.125, 4.395)[Enter for default]:
+Enter Dropoff coordinates as x,y (e.g., -0.905, 0.800)[Enter for default]:
+Select speed 1, 1.25, or 1.5 [Enter for default 1]:
+Planning routes...
+Routes Planned:
+ Pickup Path: [10, 1, 13, 19, 17, 20, 22]
+ Dropoff Path: [20, 22, 9, 7]
+ Hub Path: [9, 7, 5, 3, 1, 8, 10]
+Status: Awaiting Mission Start (Magenta)
+Waiting for 2 seconds...
+Status: Moving to Pickup (Green) via [10, 1, 13, 19, 17, 20, 22]
+Path has 1346 waypoints. Closest to [0.125, 4.395] is waypoint 1033 at distance 0.017m
+Navigating path [10, 1, 13, 19, 17, 20, 22] -> Stop at waypoint 1033
+Starting at waypoint 65 (closest to current position)
+Reached target waypoint on path.
+Status: Passenger Pickup (Blue)
+Waiting for 5 seconds...
+Status: Moving to Drop-off (BLUE) via [20, 22, 9, 7]
+Path has 805 waypoints. Closest to [-0.905, 0.8] is waypoint 615 at distance 0.005m
+Navigating path [20, 22, 9, 7] -> Stop at waypoint 615
+Starting at waypoint 8 (closest to current position)
