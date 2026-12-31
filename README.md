@@ -11,6 +11,12 @@ Using Quanser's `MultiAgent` and `readRobots()` architecture alongside calibrate
 - **Independent Mission Execution**: Each car navigates to its assigned pickup point (`5 s` stop, Blue LED), drives to its assigned drop-off point (`5 s` stop, Orange LED), and returns to its initial position (`Magenta` LED) independently before waiting for the next set of trips.
 - **Perception & Safety**: Each car runs YOLO object detection (`model/best.pt`) on its own camera stream for traffic-light compliance, stop/yield signs, pedestrian yielding, and traffic-cone avoidance, combined with inter-vehicle (V2V) proximity yielding and live OpenCV localization/camera views.
 
+## Demo Video
+
+[![Multi-Agent Autonomy Demo](https://img.youtube.com/vi/7HvL69UOwEQ/hqdefault.jpg)](https://youtu.be/7HvL69UOwEQ?si=GhRlQvcINNj8zCFr)
+
+Watch the simulation demo on YouTube: [https://youtu.be/7HvL69UOwEQ](https://youtu.be/7HvL69UOwEQ?si=GhRlQvcINNj8zCFr)
+
 ## How to Run
 
 1. Open **Quanser Interactive Labs (QLabs)** in the **Plane / Empty World** (1:10 Self-Driving Car Studio environment) and make sure your Python environment has the Quanser SDK (`qvl`, `pal`, `hal`), `RTMODELS_DIR`, `numpy`, `opencv-python`, `torch`, and `ultralytics` installed (plus Git LFS weights in `model/best.pt`).
